@@ -1,0 +1,572 @@
+"""FH-TDMA Setup Utility: everything except the window.
+
+Board list, USB detection, the bundled firmware (manifest + SHA-256 check),
+flashing with esptool, and talking to a node's serial terminal to read and
+change its settings. fhsetup.py is the window; test_fhcore.py tests this file.
+"""
+
+import hashlib
+import io
+import json
+import os
+import re
+import sys
+import threading
+import time
+import contextlib
+from dataclasses import dataclass, field
+
+import serial
+import serial.tools.list_ports
+
+BAUD = 115200
+
+# ---------------------------------------------------------------------------
+# Boards. env = PlatformIO env in platformio.ini. bands = what the board's radio
+# and RF filter suit (the first is the default). gps = firmware default pins
+# (rx, tx, pps; None = not wired), from include/config.h.
+# usb = USB VID:PID of the board's USB chip, used to suggest boards for a port.
+
+CP210X = "10C4:EA60"
+CH9102 = "1A86:55D4"
+CH340 = "1A86:7523"
+ESP_NATIVE = "303A:1001"
+
+
+@dataclass
+class Board:
+    env: str
+    name: str
+    chip: str            # esptool chip name
+    radio: str
+    bands: list
+    gps: tuple
+    usb: list
+    note: str = ""
+
+
+BOARDS = [
+    Board("heltec_v3", "Heltec WiFi LoRa 32 V3 / V3.2", "esp32s3", "SX1262", ["915", "33cm"],
+          (1, None, 7), [CP210X], "voice/audio capable"),
+    Board("xiao_s3_wio", "Seeed XIAO ESP32-S3 + Wio-SX1262", "esp32s3", "SX1262", ["915", "33cm"],
+          (44, 43, 1), [ESP_NATIVE]),
+    Board("xiao_s3_wio_voice", "Seeed XIAO ESP32-S3 + Wio-SX1262, with voice", "esp32s3", "SX1262",
+          ["915", "33cm"], (44, 43, 1), [ESP_NATIVE], "INMP441 mic, MAX98357A amp, PTT; no OLED"),
+    Board("heltec_v2", "Heltec WiFi LoRa 32 V2", "esp32", "SX1276", ["915", "33cm"],
+          (23, 17, 39), [CP210X]),
+    Board("lora32_v21", "LilyGO T3 LoRa32 V2.1_1.6", "esp32", "SX1276", ["915", "33cm"],
+          (34, 4, 39), [CH9102, CP210X, CH340]),
+    Board("tbeam", "LilyGO T-Beam, SX1276, 915 MHz", "esp32", "SX1276", ["915", "33cm"],
+          (34, 12, 37), [CP210X, CH9102, CH340], "built-in GPS"),
+    Board("tbeam_sx1262", "LilyGO T-Beam, SX1262, 915 MHz", "esp32", "SX1262", ["915", "33cm"],
+          (34, 12, 37), [CP210X, CH9102, CH340], "built-in GPS"),
+    Board("tbeam_433", "LilyGO T-Beam, SX1276, 433 MHz", "esp32", "SX1276", ["70cm"],
+          (34, 12, 37), [CP210X, CH9102, CH340], "built-in GPS; 70 cm only"),
+    Board("tbeam_sx1262_433", "LilyGO T-Beam, SX1262, 433 MHz", "esp32", "SX1262", ["70cm"],
+          (34, 12, 37), [CP210X, CH9102, CH340], "built-in GPS; 70 cm only"),
+    Board("e22_400m_esp32", "Ebyte E22-400M22S on an ESP32 DevKitC", "esp32", "SX1262", ["70cm"],
+          (16, 17, 4), [CP210X, CH340, CH9102], "70 cm only"),
+]
+
+BOARD_BY_ENV = {b.env: b for b in BOARDS}
+
+BAND_LABELS = {
+    "915": "915 MHz (Part 15)",
+    "33cm": "33 cm (Part 97)",
+    "70cm": "70 cm (Part 97)",
+}
+
+CHIP_NAMES = {"esp32": "ESP32", "esp32s3": "ESP32-S3"}
+
+
+def chip_from_esptool_name(name):
+    """'ESP32-S3' / 'ESP32-S3 (QFN56) (revision v0.2)' / 'ESP32-D0WD-V3' -> esptool chip id."""
+    n = name.upper()
+    if n.startswith("ESP32-S3"):
+        return "esp32s3"
+    if n.startswith("ESP32-S2"):
+        return "esp32s2"
+    if n.startswith("ESP32-C3"):
+        return "esp32c3"
+    if n.startswith("ESP32"):
+        return "esp32"
+    return name.lower()
+
+
+# ---------------------------------------------------------------------------
+# Call signs
+
+def valid_net_call(s):
+    return 1 <= len(s) <= 10 and " " not in s and all(33 <= ord(c) <= 126 for c in s)
+
+
+def valid_node_call(s):
+    return 1 <= len(s) <= 8 and all(33 <= ord(c) <= 126 for c in s)
+
+
+_CALL_RE = re.compile(r"^[A-Z0-9]{1,2}[0-9][A-Z]{1,4}(-[0-9A-Z]{1,2})?$")
+
+
+def looks_like_call(s):
+    """Close to the firmware's looksLikeCall: a ham call with an optional -SSID."""
+    s = s.upper()
+    return bool(_CALL_RE.match(s)) and any(c.isdigit() for c in s.split("-")[0])
+
+
+# ---------------------------------------------------------------------------
+# USB ports
+
+@dataclass
+class Port:
+    device: str
+    description: str
+    vidpid: str            # "10C4:EA60" or ""
+    serial_number: str = ""
+
+    def chip_label(self):
+        return {
+            CP210X: "Silicon Labs CP210x USB serial",
+            CH9102: "WCH CH9102 USB serial",
+            CH340: "WCH CH340 USB serial",
+            ESP_NATIVE: "ESP32-S3 native USB",
+        }.get(self.vidpid, self.description or "serial port")
+
+    def candidates(self):
+        """Boards that use this USB chip, most likely first."""
+        return [b for b in BOARDS if self.vidpid in b.usb]
+
+
+def list_ports(all_ports=False):
+    out = []
+    for p in serial.tools.list_ports.comports():
+        vp = ""
+        if p.vid is not None and p.pid is not None:
+            vp = "%04X:%04X" % (p.vid, p.pid)
+        port = Port(p.device, p.description or "", vp, p.serial_number or "")
+        if all_ports or port.candidates():
+            out.append(port)
+
+    def key(p):
+        m = re.search(r"(\d+)$", p.device)
+        return (re.sub(r"\d+$", "", p.device), int(m.group(1)) if m else 0)
+    return sorted(out, key=key)
+
+
+# ---------------------------------------------------------------------------
+# Bundled firmware. The release build puts firmware/ next to this file, with manifest.json:
+# {"version": "0.33.1", "commit": "...", "boards": {"heltec_v3": {"chip": "esp32s3",
+#   "images": [{"offset": "0x0", "file": "heltec_v3/bootloader.bin", "sha256": "..."}, ...]}}}
+
+def resource_dir():
+    """Folder holding firmware/: next to this file, or inside the PyInstaller bundle."""
+    base = getattr(sys, "_MEIPASS", None)
+    if base:
+        return base
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+class FirmwareError(Exception):
+    pass
+
+
+@dataclass
+class Firmware:
+    root: str
+    manifest: dict = field(default_factory=dict)
+
+    @classmethod
+    def load(cls, root=None):
+        root = root or os.path.join(resource_dir(), "firmware")
+        path = os.path.join(root, "manifest.json")
+        if not os.path.exists(path):
+            return cls(root, {})
+        with open(path, "r", encoding="utf-8") as f:
+            return cls(root, json.load(f))
+
+    @property
+    def version(self):
+        return self.manifest.get("version", "")
+
+    def has(self, env):
+        return env in self.manifest.get("boards", {})
+
+    def images(self, env):
+        """[(offset int, path)] after checking every file's SHA-256 against the manifest."""
+        entry = self.manifest.get("boards", {}).get(env)
+        if not entry:
+            raise FirmwareError("This utility has no firmware for %s." % env)
+        out = []
+        for im in entry["images"]:
+            path = os.path.join(self.root, im["file"])
+            if not os.path.exists(path):
+                raise FirmwareError("Firmware file missing: %s" % im["file"])
+            h = hashlib.sha256()
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(65536), b""):
+                    h.update(chunk)
+            if h.hexdigest() != im["sha256"].lower():
+                raise FirmwareError("Firmware file %s is damaged (SHA-256 does not match)." % im["file"])
+            out.append((int(im["offset"], 0), path))
+        return out
+
+
+# ---------------------------------------------------------------------------
+# esptool: chip check and flashing, its output streamed to a callback.
+
+class _LineWriter(io.TextIOBase):
+    """File-like object that hands each finished line (or \\r-updated line) to fn."""
+
+    def __init__(self, fn):
+        self.fn = fn
+        self.buf = ""
+        self.inside = False
+
+    def write(self, s):
+        if self.inside:  # fn itself printed (e.g. log=print): send that to the real console
+            if sys.__stdout__:
+                sys.__stdout__.write(s)
+            return len(s)
+        self.buf += s
+        while True:
+            i = min([x for x in (self.buf.find("\n"), self.buf.find("\r")) if x >= 0], default=-1)
+            if i < 0:
+                break
+            line, self.buf = self.buf[:i], self.buf[i + 1:]
+            if line.strip():
+                self._emit(line.rstrip())
+        return len(s)
+
+    def _emit(self, line):
+        self.inside = True
+        try:
+            self.fn(line)
+        finally:
+            self.inside = False
+
+    def flush(self):
+        if self.inside:
+            return
+        if self.buf.strip():
+            self._emit(self.buf.rstrip())
+        self.buf = ""
+
+
+_esptool_lock = threading.Lock()
+
+
+def run_esptool(args, log):
+    """Run esptool with argv-style args; every output line goes to log(). Raises on failure."""
+    import esptool
+    w = _LineWriter(log)
+    with _esptool_lock, contextlib.redirect_stdout(w), contextlib.redirect_stderr(w):
+        try:
+            esptool.main(args)
+        except SystemExit as e:
+            if e.code not in (0, None):
+                raise RuntimeError("esptool stopped (exit %s)" % e.code)
+        except Exception as e:  # esptool.FatalError and serial errors
+            msg = str(e)
+            if "busy" in msg.lower() or "denied" in msg.lower():
+                msg += " Close PuTTY or any other terminal using this port."
+            raise RuntimeError(msg)
+        finally:
+            w.flush()
+
+
+_PROGRESS_RE = re.compile(r"Writing at 0x[0-9a-f]+\.*\s*\((\d+)\s*%\)", re.I)
+_CHIP_RE = re.compile(r"^Chip is (.+)$")
+_MAC_RE = re.compile(r"^MAC:\s*([0-9a-f:]{17})", re.I)
+
+
+def identify_chip(port, log):
+    """Connect with esptool (resets the board): returns (chip id, chip text, MAC)."""
+    found = {}
+
+    def watch(line):
+        log(line)
+        m = _CHIP_RE.match(line.strip())
+        if m:
+            found["text"] = m.group(1)
+        m = _MAC_RE.match(line.strip())
+        if m:
+            found["mac"] = m.group(1).lower()
+    run_esptool(["--port", port, "--chip", "auto", "--before", "default_reset", "--after", "hard_reset",
+                 "read_mac"], watch)
+    text = found.get("text", "")
+    return chip_from_esptool_name(text) if text else "", text, found.get("mac", "")
+
+
+def flash(port, chip, images, erase_all, log, progress):
+    """Write the images (bootloader, partitions, app...). Settings live in NVS, which
+    this leaves alone unless erase_all. esptool checks each image's hash after writing."""
+    found = {}
+    files = len(images)
+    done = [0]
+
+    def watch(line):
+        m = _PROGRESS_RE.search(line)
+        if m:
+            pct = int(m.group(1))
+            progress((done[0] * 100 + pct) / files)
+            if pct == 100:
+                done[0] += 1
+            return  # don't flood the log with progress lines
+        log(line)
+        m = _MAC_RE.match(line.strip())
+        if m:
+            found["mac"] = m.group(1).lower()
+    args = ["--port", port, "--chip", chip, "--baud", "460800", "--before", "default_reset",
+            "--after", "hard_reset", "write_flash", "-z"]
+    if erase_all:
+        args.append("--erase-all")
+    for off, path in images:
+        args += ["0x%x" % off, path]
+    run_esptool(args, watch)
+    progress(100)
+    return found.get("mac", "")
+
+
+# ---------------------------------------------------------------------------
+# The node's terminal.
+
+def parse_settings(text):
+    """Parse the output of `set` into a dict: call, mycall, band, gps (rx, tx, pps), power."""
+    out = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        m = re.match(r"^(call|mycall|band|time|netmode)\s+(\S+)", line)
+        if m:
+            out[m.group(1)] = m.group(2)
+            continue
+        m = re.match(r"^gps\s+rx (-?\d+), tx (-?\d+), pps (-?\d+)", line)
+        if m:
+            out["gps"] = tuple(None if int(x) < 0 else int(x) for x in m.groups())
+            continue
+        m = re.match(r"^power\s+(-?\d+) dBm", line)
+        if m:
+            out["power"] = int(m.group(1))
+    return out
+
+
+def parse_status(text):
+    out = {}
+    m = re.search(r"^Firmware:\s+(\S+)", text, re.M)
+    if m:
+        out["firmware"] = m.group(1)
+    m = re.search(r"FH-TDMA LoRa node (\S+), net", text)
+    if m and "firmware" not in out:
+        out["firmware"] = m.group(1)
+    return out
+
+
+def parse_pinscan(text, current_gps):
+    """Read `pinscan` output. Returns (new gps tuple or None if no change, message)."""
+    m = re.search(r"GPS data is arriving on GPIO(\d+)", text)
+    if m:
+        return None, "GPS found on GPIO%s, the pin already set." % m.group(1)
+    m = re.search(r"use: set gps (\S+) (\S+) (\S+)", text, re.I)
+    if m:
+        vals = tuple(None if v.lower() in ("none", "-", "-1") else int(v) for v in m.groups())
+        if tuple(vals) == tuple(current_gps or ()):
+            return None, "GPS already on the right pins."
+        if "swapped" in text:
+            why = "GPS serial data is on the PPS pin (wires swapped)"
+        else:
+            why = "GPS serial data found on GPIO%s" % vals[0]
+        return vals, why
+    if "No busy pin found" in text:
+        return None, "No GPS found sending data (fine for a node without GPS: it takes time from the net)."
+    return None, "Could not read the GPS pin scan."
+
+
+def fmt_pin(p):
+    return "none" if p is None else str(p)
+
+
+ERROR_HINTS = ("usage:", "must be", "can't", "cannot", "unknown command", "refused", "too many words",
+               "is used for", "not a ", "invalid")
+
+
+class Node:
+    """A node's USB terminal. Opens without pulsing DTR/RTS, so the board is not reset."""
+
+    def __init__(self, port, log=print):
+        self.port = port
+        self.log = log
+        self.ser = None
+
+    def open(self, wait_s=10.0):
+        """Open the port, retrying while it comes back after a reset (native USB boards)."""
+        t_end = time.time() + wait_s
+        last = None
+        while True:
+            try:
+                s = serial.Serial()
+                s.port = self.port
+                s.baudrate = BAUD
+                s.timeout = 0.05
+                s.dtr = False
+                s.rts = False
+                s.open()
+                self.ser = s
+                return
+            except (serial.SerialException, OSError) as e:
+                last = e
+                if time.time() > t_end:
+                    msg = str(last)
+                    if "denied" in msg.lower() or "busy" in msg.lower() or "PermissionError" in msg:
+                        msg += " (is PuTTY or another terminal holding the port? Close it.)"
+                    raise RuntimeError("Can't open %s: %s" % (self.port, msg))
+                time.sleep(0.3)
+
+    def close(self):
+        if self.ser:
+            try:
+                self.ser.close()
+            except Exception:
+                pass
+            self.ser = None
+
+    def __enter__(self):
+        self.open()
+        return self
+
+    def __exit__(self, *a):
+        self.close()
+
+    def read_for(self, quiet=0.5, max_s=3.0, until=None):
+        """Read until `quiet` seconds without data, `until` appears, or max_s."""
+        buf = b""
+        t0 = time.time()
+        last = t0
+        while True:
+            chunk = self.ser.read(4096)
+            now = time.time()
+            if chunk:
+                buf += chunk
+                last = now
+                if until and until.encode() in buf:
+                    # take what follows the match too
+                    time.sleep(0.1)
+                    buf += self.ser.read(4096)
+                    break
+            elif buf and now - last > quiet:
+                break
+            if now - t0 > max_s:
+                break
+        return buf.decode("utf-8", "replace")
+
+    def wake(self):
+        """Leave text mode, clear any half-typed line, drop old output."""
+        self.ser.write(b"\x03\r\n")
+        self.read_for(quiet=0.3, max_s=1.0)
+        self.ser.reset_input_buffer()
+
+    def command(self, line, quiet=0.5, max_s=4.0, until=None):
+        self.ser.reset_input_buffer()
+        self.ser.write((line + "\r\n").encode())
+        out = self.read_for(quiet=quiet, max_s=max_s, until=until)
+        # strip the echoed command and the prompt
+        lines = [l for l in out.replace("\r", "").split("\n")]
+        clean = [l for l in lines if l.strip() not in ("", ">", "> " + line, line, "> ")]
+        clean = [l[2:] if l.startswith("> ") else l for l in clean]
+        return "\n".join(clean)
+
+    def checked(self, line, **kw):
+        """Send a command; raise if the node refuses it."""
+        out = self.command(line, **kw)
+        low = out.lower()
+        for h in ERROR_HINTS:
+            if h in low:
+                raise RuntimeError("Node refused '%s': %s" % (line, out.strip()))
+        return out
+
+    def wait_boot(self, max_s=15.0):
+        """After a reset: wait for the boot banner, or for the terminal to answer a probe.
+        A native-USB board (XIAO) drops off USB while it restarts: reopen it."""
+        t0 = time.time()
+        buf = ""
+        last_probe = t0
+        while time.time() - t0 < max_s:
+            try:
+                chunk = self.ser.read(4096)
+            except (serial.SerialException, OSError):
+                self.close()
+                time.sleep(0.5)
+                self.open(wait_s=max(1.0, max_s - (time.time() - t0)))
+                continue
+            if chunk:
+                buf += chunk.decode("utf-8", "replace")
+                if "Type help." in buf or ("\n> " in buf and time.time() - last_probe < 1.5):
+                    time.sleep(0.3)
+                    return buf
+            now = time.time()
+            if now - t0 > 3.0 and now - last_probe > 2.0:
+                try:
+                    self.ser.write(b"\r\n")
+                except (serial.SerialException, OSError):
+                    pass
+                last_probe = now
+        return buf
+
+    def read_info(self):
+        self.wake()
+        st = parse_status(self.command("status", quiet=0.6))
+        st.update(parse_settings(self.command("set", quiet=0.6)))
+        return st
+
+
+# ---------------------------------------------------------------------------
+# Remember which call sign went on which board, to catch a call used twice.
+
+def registry_path():
+    base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "FH-TDMA-Setup", "nodes.json")
+
+
+class Registry:
+    def __init__(self, path=None):
+        self.path = path or registry_path()
+        self.nodes = {}   # mycall -> {"mac":..., "net":..., "env":..., "when":...}
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                self.nodes = json.load(f).get("nodes", {})
+        except (OSError, ValueError):
+            pass
+
+    def save(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump({"nodes": self.nodes}, f, indent=1, sort_keys=True)
+
+    def conflict(self, mycall, mac):
+        """Another board already given this call? Returns its record, else None."""
+        rec = self.nodes.get(mycall.upper())
+        if not rec:
+            return None
+        if mac and rec.get("mac") and rec["mac"] == mac:
+            return None
+        return rec
+
+    def remember(self, mycall, mac, net, env):
+        mycall = mycall.upper()
+        if mac:  # one call per board: forget this board's old call
+            for k in [k for k, v in self.nodes.items() if v.get("mac") == mac and k != mycall]:
+                del self.nodes[k]
+        self.nodes[mycall] = {"mac": mac, "net": net.upper(), "env": env,
+                              "when": time.strftime("%Y-%m-%d %H:%M")}
+        self.save()
+
+    def suggest(self, net, mac=""):
+        """Next free NET-n call sign (or the one this board already has)."""
+        net = net.upper()
+        if mac:
+            for k, v in self.nodes.items():
+                if v.get("mac") == mac and v.get("net") == net:
+                    return k
+        used = set(self.nodes)
+        for n in range(1, 100):
+            c = "%s-%d" % (net, n)
+            if len(c) <= 8 and c not in used:
+                return c
+        return net[:8]

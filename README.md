@@ -1,0 +1,80 @@
+# FH-TDMA Setup Utility
+
+A Windows program that flashes an FH-TDMA LoRa node and sets it up for a net in one
+window: pick the board, enter the net and node call signs, pick the band, and press
+**Flash firmware**. No PlatformIO, Python or terminal program needed.
+
+![FH-TDMA Setup Utility](docs/screenshot.png)
+
+## Download
+
+**[Releases](../../releases)**: download `FH-TDMA-Setup.exe` from the newest release and run
+it. Each release carries the firmware for every supported board.
+
+Windows may say "Windows protected your PC" the first time, since the program isn't
+code-signed: **More info > Run anyway**.
+
+## Supported boards
+
+| Board | Radio | Bands |
+|-------|-------|-------|
+| Heltec WiFi LoRa 32 V3 / V3.2 | SX1262 | 915 MHz, 33 cm |
+| Seeed XIAO ESP32-S3 + Wio-SX1262 | SX1262 | 915 MHz, 33 cm |
+| Heltec WiFi LoRa 32 V2 | SX1276 | 915 MHz, 33 cm |
+| LilyGO T3 LoRa32 V2.1_1.6 | SX1276 | 915 MHz, 33 cm |
+| LilyGO T-Beam (SX1276 or SX1262), 915 MHz | | 915 MHz, 33 cm |
+| LilyGO T-Beam (SX1276 or SX1262), 433 MHz | | 70 cm |
+| Ebyte E22-400M22S on an ESP32 DevKitC | SX1262 | 70 cm |
+
+915 MHz is unlicensed (FCC Part 15). 33 cm and 70 cm are amateur bands (Part 97): the
+node call sign must be your amateur call sign, and the node won't transmit without one.
+
+## Using it
+
+Close PuTTY and any other terminal on the board's port first.
+
+1. **Select hardware.** Plug the board in. The utility lists boards on USB and suggests
+   the board type from the USB chip. Several boards share a USB chip (the CP2102 is on
+   Heltec V3, Heltec V2 and many LilyGO boards), so check the board type. **Identify**
+   reads the ESP32 chip (the board restarts) and narrows the list. If the board already
+   runs FH-TDMA firmware, its net, call sign, band and GPS pins are read and filled in.
+2. **Configure network.** The network call sign is the same on every node of a net: it
+   seeds the frequency hopping. Only the bands the board's radio suits can be picked.
+   Max TX power is optional; blank keeps the board's setting.
+3. **Configure node.** The node's own call sign, different on every node. **Suggest**
+   gives the next free `NETCALL-n`. The utility remembers which call sign went on which
+   board (by the ESP32's MAC address, in `%APPDATA%\FH-TDMA-Setup\nodes.json`) and warns
+   before a call sign goes on a second board. GPS:
+   - *Automatic detection*: the node watches its free pins for GPS data and the GPS pins
+     are set to match (this also catches swapped TX and PPS wires). No GPS is fine: that
+     node takes its time from the net.
+   - *Board default pins*, *Keep the board's current pins*, or *Custom pins* (GPIO
+     numbers, not header pin numbers).
+4. **Program device.** The firmware's SHA-256 is checked before flashing, the chip is
+   checked against the board type, and esptool verifies each image after writing.
+   Flashing keeps the board's saved settings unless you tick **Erase all saved settings
+   first**. Untick **Flash firmware** to change settings only. Then the utility sends the
+   settings, restarts the node if the band or GPS pins changed, and reads them back.
+
+Then plug in the next board and press **Refresh**.
+
+## Running from source
+
+Windows, macOS or Linux with Python 3.10 or newer (with Tk):
+
+```
+pip install -r requirements.txt
+python fhsetup.py
+```
+
+Without a `firmware/` folder next to `fhsetup.py` it changes settings only. Tests:
+`python test_fhcore.py` (the serial tests use `sim_node.py`, a pretend node, and need Linux).
+
+Files: `fhsetup.py` is the window, `fhcore.py` everything else (board list, USB ports,
+firmware check, flashing through esptool, the node's terminal commands).
+
+## License
+
+The utility's source code is under the GNU General Public License, version 2 or (at your
+option) any later version: see [LICENSE](LICENSE). The Windows program bundles other
+software under its own licenses: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

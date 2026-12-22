@@ -1,0 +1,39 @@
+# Tests, and a Windows build of the utility without firmware (to show it builds).
+# Release builds with firmware inside are made by the firmware repository's workflow,
+# which checks out this repository and publishes to its Releases.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python test_fhcore.py
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build FH-TDMA-Setup.exe (no firmware)
+        run: |
+          pip install -r requirements.txt pyinstaller==6.11.1
+          pyinstaller --noconfirm --onefile --windowed --name FH-TDMA-Setup --collect-data esptool --hidden-import esptool fhsetup.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FH-TDMA-Setup-no-firmware
+          path: dist/FH-TDMA-Setup.exe
