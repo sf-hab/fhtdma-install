@@ -91,6 +91,12 @@ jobs:
             fhsetup.py
       - name: Smoke test (bundle loads, firmware verifies)
         run: python -c "import fhcore; fw=fhcore.Firmware.load(); [fw.images(e) for e in fw.manifest['boards']]; print('firmware', fw.version, 'ok')"
+      - name: Smoke test (the .exe runs esptool in a child process)
+        shell: bash
+        run: |
+          out=$(./dist/FH-TDMA-Setup.exe --esptool version | cat)
+          echo "$out"
+          echo "$out" | grep -q "4.8.1"
       - name: Publish release
         shell: bash
         env:

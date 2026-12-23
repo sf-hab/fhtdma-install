@@ -13,7 +13,7 @@ import re
 import sys
 import threading
 import time
-import contextlib
+import subprocess
 from dataclasses import dataclass, field
 
 import serial
@@ -31,6 +31,9 @@ CP210X = "10C4:EA60"
 CH9102 = "1A86:55D4"
 CH340 = "1A86:7523"
 ESP_NATIVE = "303A:1001"
+# Native USB on an ESP32-S3 shows up with Espressif's VID (303A:1001 for the
+# USB-Serial-JTAG, other PIDs for TinyUSB or the ROM) or Seeed's (2886:xxxx, XIAO).
+NATIVE_VIDS = ("303A", "2886")
 
 
 @dataclass
@@ -128,11 +131,16 @@ class Port:
             CP210X: "Silicon Labs CP210x USB serial",
             CH9102: "WCH CH9102 USB serial",
             CH340: "WCH CH340 USB serial",
-            ESP_NATIVE: "ESP32-S3 native USB",
-        }.get(self.vidpid, self.description or "serial port")
+        }.get(self.vidpid) or ("ESP32-S3 native USB" if self.native() else
+                                (self.description or "serial port"))
+
+    def native(self):
+        return self.vidpid[:4] in NATIVE_VIDS
 
     def candidates(self):
         """Boards that use this USB chip, most likely first."""
+        if self.native():
+            return [b for b in BOARDS if ESP_NATIVE in b.usb]
         return [b for b in BOARDS if self.vidpid in b.usb]
 
 
@@ -251,26 +259,136 @@ class _LineWriter(io.TextIOBase):
         self.buf = ""
 
 
-_esptool_lock = threading.Lock()
+class Cancelled(Exception):
+    pass
 
 
-def run_esptool(args, log):
-    """Run esptool with argv-style args; every output line goes to log(). Raises on failure."""
-    import esptool
-    w = _LineWriter(log)
-    with _esptool_lock, contextlib.redirect_stdout(w), contextlib.redirect_stderr(w):
+CANCEL = threading.Event()        # set by the Stop button; checked by every long wait
+_child = {"proc": None}           # the running esptool process, if any
+_child_lock = threading.Lock()
+
+
+def check_cancel():
+    if CANCEL.is_set():
+        raise Cancelled("Stopped.")
+
+
+def _esptool_command(args):
+    """How to start esptool as a separate process: this program again with --esptool."""
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "--esptool"] + list(args)
+    main = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fhsetup.py")
+    return [sys.executable, "-u", main, "--esptool"] + list(args)
+
+
+def kill_child():
+    """End the esptool process and anything it started (frees the COM port)."""
+    with _child_lock:
+        p = _child["proc"]
+    if not p or p.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            # /T: the PyInstaller one-file .exe runs Python in a second process
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=10)
+        else:
+            p.kill()
+    except Exception:
         try:
-            esptool.main(args)
-        except SystemExit as e:
-            if e.code not in (0, None):
-                raise RuntimeError("esptool stopped (exit %s)" % e.code)
-        except Exception as e:  # esptool.FatalError and serial errors
-            msg = str(e)
-            if "busy" in msg.lower() or "denied" in msg.lower():
-                msg += " Close PuTTY or any other terminal using this port."
-            raise RuntimeError(msg)
-        finally:
-            w.flush()
+            p.kill()
+        except Exception:
+            pass
+
+
+def run_esptool(args, log, silent_s=45):
+    """Run esptool in its own process so Stop can always end it; every output line goes to
+    log(). Raises Cancelled on Stop, RuntimeError on failure or silent_s without output."""
+    check_cancel()
+    w = _LineWriter(log)
+    kw = {}
+    if os.name == "nt":
+        kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    p = subprocess.Popen(_esptool_command(args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         stdin=subprocess.DEVNULL, **kw)
+    with _child_lock:
+        _child["proc"] = p
+    last = [time.time()]
+    tail = []
+
+    def reader():
+        while True:
+            b = p.stdout.read1(4096) if hasattr(p.stdout, "read1") else p.stdout.read(1)
+            if not b:
+                break
+            last[0] = time.time()
+            text = b.decode("utf-8", "replace")
+            tail.append(text)
+            del tail[:-20]
+            w.write(text)
+    t = threading.Thread(target=reader, daemon=True)
+    t.start()
+    try:
+        while p.poll() is None:
+            if CANCEL.is_set():
+                kill_child()
+                raise Cancelled("Stopped.")
+            if time.time() - last[0] > silent_s:
+                kill_child()
+                raise RuntimeError("esptool stopped responding (nothing for %d s). Unplug the board, plug it "
+                                   "back in and try again." % silent_s)
+            time.sleep(0.1)
+        t.join(2)
+    finally:
+        w.flush()
+        try:
+            p.stdout.close()
+        except Exception:
+            pass
+        with _child_lock:
+            _child["proc"] = None
+    if p.returncode != 0:
+        out = "".join(tail)
+        msg = "esptool failed (exit %s)." % p.returncode
+        m = re.search(r"(?:A fatal error occurred|ERROR):?\s*(.+)", out)
+        if m:
+            msg = m.group(1).strip()
+        if "failed to connect" in out.lower():
+            msg += (" Try again; if it keeps failing, hold the board's BOOT button while plugging it in "
+                    "(that starts its bootloader), then try again.")
+        if "busy" in out.lower() or "denied" in out.lower():
+            msg += (" Another program has the port open: close PuTTY, and end any other FH-TDMA-Setup in "
+                    "Task Manager.")
+        raise RuntimeError(msg)
+
+
+def esptool_child(args):
+    """Entry point of the child process: run esptool with stdout going to the parent."""
+    if sys.stdout is None:  # windowed .exe: wire stdout to the handle the parent gave us
+        try:
+            sys.stdout = io.TextIOWrapper(os.fdopen(1, "wb", 0), write_through=True)
+        except OSError:
+            try:
+                import msvcrt
+                import ctypes
+                h = ctypes.windll.kernel32.GetStdHandle(-11)
+                sys.stdout = io.TextIOWrapper(os.fdopen(msvcrt.open_osfhandle(h, 0), "wb", 0),
+                                              write_through=True)
+            except Exception:
+                sys.stdout = open(os.devnull, "w")
+    sys.stderr = sys.stdout
+    import esptool
+    try:
+        esptool.main(args)
+    except SystemExit as e:
+        sys.stdout.flush()
+        os._exit(e.code if isinstance(e.code, int) else (0 if e.code is None else 1))
+    except Exception as e:
+        print("A fatal error occurred: %s" % e)
+        sys.stdout.flush()
+        os._exit(2)
+    sys.stdout.flush()
+    os._exit(0)
 
 
 _PROGRESS_RE = re.compile(r"Writing at 0x[0-9a-f]+\.*\s*\((\d+)\s*%\)", re.I)
@@ -290,8 +408,8 @@ def identify_chip(port, log):
         m = _MAC_RE.match(line.strip())
         if m:
             found["mac"] = m.group(1).lower()
-    run_esptool(["--port", port, "--chip", "auto", "--before", "default_reset", "--after", "hard_reset",
-                 "read_mac"], watch)
+    run_esptool(["--port", port, "--chip", "auto", "--connect-attempts", "4", "--before", "default_reset",
+                 "--after", "hard_reset", "read_mac"], watch)
     text = found.get("text", "")
     return chip_from_esptool_name(text) if text else "", text, found.get("mac", "")
 
@@ -315,7 +433,7 @@ def flash(port, chip, images, erase_all, log, progress):
         m = _MAC_RE.match(line.strip())
         if m:
             found["mac"] = m.group(1).lower()
-    args = ["--port", port, "--chip", chip, "--baud", "460800", "--before", "default_reset",
+    args = ["--port", port, "--chip", chip, "--connect-attempts", "4", "--baud", "460800", "--before", "default_reset",
             "--after", "hard_reset", "write_flash", "-z"]
     if erase_all:
         args.append("--erase-all")
@@ -412,10 +530,12 @@ class Node:
                 return
             except (serial.SerialException, OSError) as e:
                 last = e
+                check_cancel()
                 if time.time() > t_end:
                     msg = str(last)
                     if "denied" in msg.lower() or "busy" in msg.lower() or "PermissionError" in msg:
-                        msg += " (is PuTTY or another terminal holding the port? Close it.)"
+                        msg += (" (another program has the port open: close PuTTY, and end any other "
+                                "FH-TDMA-Setup in Task Manager)")
                     raise RuntimeError("Can't open %s: %s" % (self.port, msg))
                 time.sleep(0.3)
 
@@ -440,6 +560,7 @@ class Node:
         t0 = time.time()
         last = t0
         while True:
+            check_cancel()
             chunk = self.ser.read(4096)
             now = time.time()
             if chunk:
@@ -488,6 +609,7 @@ class Node:
         buf = ""
         last_probe = t0
         while time.time() - t0 < max_s:
+            check_cancel()
             try:
                 chunk = self.ser.read(4096)
             except (serial.SerialException, OSError):
