@@ -1,6 +1,5 @@
 # Tests, and a Windows build of the utility without firmware (to show it builds).
-# Release builds with firmware inside are made by the firmware repository's workflow,
-# which checks out this repository and publishes to its Releases.
+# Release builds with firmware inside: release.yml.
 name: CI
 
 on:

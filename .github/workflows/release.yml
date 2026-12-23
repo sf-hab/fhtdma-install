@@ -1,0 +1,108 @@
+# Builds FH-TDMA-Setup.exe with the firmware for every board inside it and publishes
+# it as a release setup-<firmware version>, whenever the firmware repository
+# (sf-hab/fhtdma-lora, public) has a version this repository has no release for yet.
+# Runs every 6 hours, or now from Actions > Release > Run workflow.
+name: Release
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: "Rebuild and replace the .exe even if this version's release exists"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  FIRMWARE_REPO: sf-hab/fhtdma-lora
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      build: ${{ steps.v.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.FIRMWARE_REPO }}
+          path: fhtdma-lora
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REBUILD: ${{ inputs.rebuild }}
+        run: |
+          ver=$(sed -n 's/^#define[[:space:]]*FW_VERSION[[:space:]]*"\(.*\)".*/\1/p' fhtdma-lora/include/config.h)
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          if [ "$REBUILD" = "true" ] || ! gh release view "setup-$ver" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "build=true" >> "$GITHUB_OUTPUT"; echo "Firmware $ver: building"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"; echo "Firmware $ver: release exists"
+          fi
+
+  firmware:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.FIRMWARE_REPO }}
+          path: fhtdma-lora
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('fhtdma-lora/platformio.ini') }}
+      - run: pip install platformio -r requirements.txt
+      - name: Build every board
+        run: python build_firmware.py --source fhtdma-lora
+      - name: Tests (board list checked against this firmware)
+        run: FHTDMA_FIRMWARE_DIR=$PWD/fhtdma-lora python test_fhcore.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: firmware
+
+  windows:
+    needs: [check, firmware]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: firmware
+          path: firmware
+      - name: Build FH-TDMA-Setup.exe
+        run: |
+          pip install -r requirements.txt pyinstaller==6.11.1
+          pyinstaller --noconfirm --onefile --windowed --name FH-TDMA-Setup `
+            --add-data "firmware;firmware" --collect-data esptool --hidden-import esptool `
+            fhsetup.py
+      - name: Smoke test (bundle loads, firmware verifies)
+        run: python -c "import fhcore; fw=fhcore.Firmware.load(); [fw.images(e) for e in fw.manifest['boards']]; print('firmware', fw.version, 'ok')"
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VER: ${{ needs.check.outputs.version }}
+        run: |
+          commit=$(python -c "import json;print(json.load(open('firmware/manifest.json'))['commit'])")
+          tag="setup-$VER"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/FH-TDMA-Setup.exe --clobber
+          else
+            gh release create "$tag" dist/FH-TDMA-Setup.exe --target "$GITHUB_SHA" \
+              --title "FH-TDMA Setup Utility, firmware $VER" \
+              --notes "Windows setup utility with FH-TDMA firmware $VER for every supported board. Download FH-TDMA-Setup.exe and run it. Firmware source: https://github.com/$FIRMWARE_REPO/tree/$commit"
+          fi
