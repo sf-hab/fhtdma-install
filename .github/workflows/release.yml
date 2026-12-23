@@ -1,6 +1,6 @@
 # Builds FH-TDMA-Setup.exe with the firmware for every board inside it and publishes
 # it as a release setup-<firmware version>, whenever the firmware repository
-# (sf-hab/fhtdma-lora, public) has a version this repository has no release for yet.
+# (sf-hab/fh-tdma-lora, public) has a version this repository has no release for yet.
 # Runs every 6 hours, or now from Actions > Release > Run workflow.
 name: Release
 
@@ -18,7 +18,7 @@ permissions:
   contents: write
 
 env:
-  FIRMWARE_REPO: sf-hab/fhtdma-lora
+  FIRMWARE_REPO: sf-hab/fh-tdma-lora
 
 jobs:
   check:
@@ -30,13 +30,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ${{ env.FIRMWARE_REPO }}
-          path: fhtdma-lora
+          path: fh-tdma-lora
       - id: v
         env:
           GH_TOKEN: ${{ github.token }}
           REBUILD: ${{ inputs.rebuild }}
         run: |
-          ver=$(sed -n 's/^#define[[:space:]]*FW_VERSION[[:space:]]*"\(.*\)".*/\1/p' fhtdma-lora/include/config.h)
+          ver=$(sed -n 's/^#define[[:space:]]*FW_VERSION[[:space:]]*"\(.*\)".*/\1/p' fh-tdma-lora/include/config.h)
           echo "version=$ver" >> "$GITHUB_OUTPUT"
           if [ "$REBUILD" = "true" ] || ! gh release view "setup-$ver" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "build=true" >> "$GITHUB_OUTPUT"; echo "Firmware $ver: building"
@@ -53,19 +53,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ${{ env.FIRMWARE_REPO }}
-          path: fhtdma-lora
+          path: fh-tdma-lora
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - uses: actions/cache@v4
         with:
           path: ~/.platformio
-          key: pio-${{ hashFiles('fhtdma-lora/platformio.ini') }}
+          key: pio-${{ hashFiles('fh-tdma-lora/platformio.ini') }}
       - run: pip install platformio -r requirements.txt
       - name: Build every board
-        run: python build_firmware.py --source fhtdma-lora
+        run: python build_firmware.py --source fh-tdma-lora
       - name: Tests (board list checked against this firmware)
-        run: FHTDMA_FIRMWARE_DIR=$PWD/fhtdma-lora python test_fhcore.py
+        run: FHTDMA_FIRMWARE_DIR=$PWD/fh-tdma-lora python test_fhcore.py
       - uses: actions/upload-artifact@v4
         with:
           name: firmware

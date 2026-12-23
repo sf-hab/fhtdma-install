@@ -1,9 +1,9 @@
 """Build every board's firmware with PlatformIO and collect it for the setup utility.
 
-    git clone https://github.com/sf-hab/fhtdma-lora
-    python build_firmware.py [--source fhtdma-lora] [env ...]
+    git clone https://github.com/sf-hab/fh-tdma-lora
+    python build_firmware.py [--source fh-tdma-lora] [env ...]
 
-Builds each board in fhcore.BOARDS from the firmware source (default ./fhtdma-lora).
+Builds each board in fhcore.BOARDS from the firmware source (default ./fh-tdma-lora).
 
 Writes firmware/<env>/*.bin and firmware/manifest.json with each image's
 flash offset and SHA-256. The offsets come from PlatformIO's own project metadata,
@@ -20,7 +20,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "firmware")
-ROOT = os.path.join(HERE, "fhtdma-lora")   # firmware source; --source changes it
+ROOT = os.path.join(HERE, "fh-tdma-lora")   # firmware source; --source changes it
 
 sys.path.insert(0, HERE)
 import fhcore  # noqa: E402

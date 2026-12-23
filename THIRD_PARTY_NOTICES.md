@@ -15,7 +15,7 @@ https://github.com/espressif/esptool/tree/v4.8.1.
 
 ## In the bundled node firmware
 
-The FH-TDMA firmware itself: GPL-3.0-or-later, source at https://github.com/sf-hab/fhtdma-lora
+The FH-TDMA firmware itself: GPL-3.0-or-later, source at https://github.com/sf-hab/fh-tdma-lora
 (each release names the commit it was built from). It is built with:
 
 | Component | License | Source |

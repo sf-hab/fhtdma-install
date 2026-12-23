@@ -3,4 +3,4 @@ build/
 dist/
 *.spec
 __pycache__/
-fhtdma-lora/
+fh-tdma-lora/
