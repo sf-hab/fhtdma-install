@@ -131,6 +131,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q python3-tk python3-venv xvfb
           python3 -m venv --system-site-packages venv
+          venv/bin/pip install -q --upgrade pip setuptools wheel   # 22.04's pip 22 misreads esptool's sdist metadata
           venv/bin/pip install -r requirements.txt pyinstaller==6.11.1
       - name: Tests
         run: venv/bin/python test_fhcore.py
