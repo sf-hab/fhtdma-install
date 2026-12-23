@@ -1,9 +1,10 @@
-"""FH-TDMA Setup Utility: flash and configure an FH-TDMA LoRa node from Windows.
+"""FH-TDMA Setup Utility: flash and configure an FH-TDMA LoRa node from Windows or Linux.
 
     1. Select hardware   2. Configure network   3. Configure node   4. Program device
 
 Run from source:  py -m pip install pyserial esptool==4.8.1   then   py fhsetup.py
-The Windows build (FH-TDMA-Setup.exe) bundles Python, esptool and the firmware.
+The Windows build (FH-TDMA-Setup.exe) and the Linux builds (FH-TDMA-Setup-linux-*.tar.gz)
+bundle Python, esptool and the firmware.
 """
 
 import os
@@ -13,6 +14,7 @@ import threading
 import time
 import tkinter as tk
 from tkinter import ttk, messagebox, scrolledtext
+from tkinter import font as tkfont
 
 import fhcore as core
 
@@ -44,9 +46,13 @@ class App:
         style = ttk.Style()
         if "vista" in style.theme_names():
             style.theme_use("vista")
-        style.configure("Title.TLabel", font=("Segoe UI", 15, "bold"))
-        style.configure("Step.TLabelframe.Label", font=("Segoe UI", 10, "bold"))
-        style.configure("Big.TButton", font=("Segoe UI", 10, "bold"), padding=(14, 6))
+        elif "clam" in style.theme_names():   # Linux: Tk's plainer default theme looks dated
+            style.theme_use("clam")
+        ui = "Segoe UI" if core.WINDOWS else tkfont.nametofont("TkDefaultFont").actual("family")
+        mono = "Consolas" if core.WINDOWS else tkfont.nametofont("TkFixedFont").actual("family")
+        style.configure("Title.TLabel", font=(ui, 15, "bold"))
+        style.configure("Step.TLabelframe.Label", font=(ui, 10, "bold"))
+        style.configure("Big.TButton", font=(ui, 10, "bold"), padding=(14, 6))
         style.configure("Dim.TLabel", foreground="#555")
         style.configure("Good.TLabel", foreground="#1a7f37")
         style.configure("Bad.TLabel", foreground="#b42318")
@@ -66,7 +72,7 @@ class App:
 
         logf = ttk.Frame(outer)
         logf.pack(fill="both", expand=True, pady=(8, 0))
-        self.log_box = scrolledtext.ScrolledText(logf, height=8, font=("Consolas", 9), state="disabled",
+        self.log_box = scrolledtext.ScrolledText(logf, height=8, font=(mono, 9), state="disabled",
                                                  wrap="word")
         self.log_box.pack(fill="both", expand=True)
 
@@ -297,7 +303,7 @@ class App:
         if not p:
             self.board_cb["values"] = [b.name for b in core.BOARDS]
             self.hw_msg.configure(text="No board found. Plug one in by USB and press Refresh "
-                                       "(or tick Show all serial ports).")
+                                       "(or tick Show all serial ports).", style="Dim.TLabel")
             self.update_fw_msg()
             return
         cands = p.candidates()
@@ -311,6 +317,11 @@ class App:
                                        "type, or press Identify to read the chip." % (p.chip_label(), p.device))
         else:
             self.hw_msg.configure(text="Detected %s on %s." % (p.chip_label(), p.device))
+        self.hw_msg.configure(style="Dim.TLabel")
+        perm = core.port_access_problem(p.device)
+        if perm:   # Linux: not in the dialout group yet
+            self.hw_msg.configure(text=perm, style="Bad.TLabel")
+            return
         self.read_node_quietly()
 
     def read_node_quietly(self):
@@ -570,7 +581,8 @@ class App:
         if not plan:
             return
         self.prog["value"] = 0
-        self.say("Working... (close PuTTY or any terminal on %s first)" % plan["port"])
+        self.say("Working... (close %s or any terminal on %s first)"
+                 % ("PuTTY" if core.WINDOWS else "screen, minicom", plan["port"]))
         def work():
             self.take_port()
             try:

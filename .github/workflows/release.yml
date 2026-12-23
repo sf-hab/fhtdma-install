@@ -1,6 +1,7 @@
-# Builds FH-TDMA-Setup.exe with the firmware for every board inside it and publishes
-# it as a release setup-<firmware version>, whenever the firmware repository
-# (sf-hab/fh-tdma-lora, public) has a version this repository has no release for yet.
+# Builds the setup utility with the firmware for every board inside it, for Windows
+# (FH-TDMA-Setup.exe) and Linux (x86-64 PCs and 64-bit Raspberry Pi), and publishes them
+# as a release setup-<firmware version>, whenever the firmware repository
+# (sf-hab/fh-tdma-lora, public) has a version this repository has no complete release for yet.
 # Runs every 6 hours, or now from Actions > Release > Run workflow.
 name: Release
 
@@ -13,6 +14,10 @@ on:
         description: "Rebuild and replace the .exe even if this version's release exists"
         type: boolean
         default: false
+      publish:
+        description: "Publish the release (untick to build and test only)"
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -38,10 +43,13 @@ jobs:
         run: |
           ver=$(sed -n 's/^#define[[:space:]]*FW_VERSION[[:space:]]*"\(.*\)".*/\1/p' fh-tdma-lora/include/config.h)
           echo "version=$ver" >> "$GITHUB_OUTPUT"
-          if [ "$REBUILD" = "true" ] || ! gh release view "setup-$ver" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          assets=$(gh release view "setup-$ver" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>/dev/null || true)
+          if [ "$REBUILD" = "true" ] || ! echo "$assets" | grep -qx "FH-TDMA-Setup.exe" ||
+             ! echo "$assets" | grep -qx "FH-TDMA-Setup-linux-x86_64.tar.gz" ||
+             ! echo "$assets" | grep -qx "FH-TDMA-Setup-linux-arm64.tar.gz"; then
             echo "build=true" >> "$GITHUB_OUTPUT"; echo "Firmware $ver: building"
           else
-            echo "build=false" >> "$GITHUB_OUTPUT"; echo "Firmware $ver: release exists"
+            echo "build=false" >> "$GITHUB_OUTPUT"; echo "Firmware $ver: release exists with every download"
           fi
 
   firmware:
@@ -97,18 +105,90 @@ jobs:
           out=$(./dist/FH-TDMA-Setup.exe --esptool version | cat)
           echo "$out"
           echo "$out" | grep -q "4.8.1"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: setup-windows
+          path: dist/FH-TDMA-Setup.exe
+
+  linux:
+    needs: [check, firmware]
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-22.04        # glibc 2.35: runs on Ubuntu 22.04+, Debian 12+, Mint 21+
+            arch: x86_64
+          - runner: ubuntu-22.04-arm    # 64-bit Raspberry Pi OS (Bookworm and later), other ARM64 Linux
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: firmware
+          path: firmware
+      - name: Python with Tk (the system one, so the build runs on older Linux too)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q python3-tk python3-venv xvfb
+          python3 -m venv --system-site-packages venv
+          venv/bin/pip install -r requirements.txt pyinstaller==6.11.1
+      - name: Tests
+        run: venv/bin/python test_fhcore.py
+      - name: Build FH-TDMA-Setup
+        run: |
+          venv/bin/pyinstaller --noconfirm --onefile --windowed --name FH-TDMA-Setup \
+            --add-data "firmware:firmware" --collect-data esptool --hidden-import esptool \
+            fhsetup.py
+      - name: Smoke test (firmware verifies, esptool runs in a child process, the window opens)
+        run: |
+          venv/bin/python -c "import fhcore; fw=fhcore.Firmware.load(); [fw.images(e) for e in fw.manifest['boards']]; print('firmware', fw.version, 'ok')"
+          ./dist/FH-TDMA-Setup --esptool version | tee /dev/stderr | grep -q "4.8.1"
+          xvfb-run -a bash -c './dist/FH-TDMA-Setup & pid=$!; sleep 8; kill -0 $pid && kill $pid'
+      - name: Package
+        run: |
+          cp docs/linux.txt dist/README.txt
+          tar -C dist -czf FH-TDMA-Setup-linux-${{ matrix.arch }}.tar.gz FH-TDMA-Setup README.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: setup-linux-${{ matrix.arch }}
+          path: FH-TDMA-Setup-linux-${{ matrix.arch }}.tar.gz
+
+  publish:
+    needs: [check, firmware, windows, linux]
+    if: github.event_name == 'schedule' || inputs.publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: firmware
+          path: firmware
       - name: Publish release
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           VER: ${{ needs.check.outputs.version }}
         run: |
-          commit=$(python -c "import json;print(json.load(open('firmware/manifest.json'))['commit'])")
+          ls -l out
+          commit=$(python3 -c "import json;print(json.load(open('firmware/manifest.json'))['commit'])")
           tag="setup-$VER"
+          files="out/FH-TDMA-Setup.exe out/FH-TDMA-Setup-linux-x86_64.tar.gz out/FH-TDMA-Setup-linux-arm64.tar.gz"
+          notes="Setup utility with FH-TDMA firmware $VER for every supported board.
+
+          - Windows: download FH-TDMA-Setup.exe and run it.
+          - Linux PC (x86-64): FH-TDMA-Setup-linux-x86_64.tar.gz
+          - Raspberry Pi (64-bit Raspberry Pi OS) and other ARM64 Linux: FH-TDMA-Setup-linux-arm64.tar.gz
+
+          On Linux: tar xzf FH-TDMA-Setup-linux-*.tar.gz, then ./FH-TDMA-Setup. Your user needs the dialout group for USB serial ports: sudo usermod -aG dialout \$USER, then log out and back in.
+
+          Firmware source: https://github.com/$FIRMWARE_REPO/tree/$commit"
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/FH-TDMA-Setup.exe --clobber
+            gh release upload "$tag" $files --clobber
+            gh release edit "$tag" --notes "$notes"
           else
-            gh release create "$tag" dist/FH-TDMA-Setup.exe --target "$GITHUB_SHA" \
-              --title "FH-TDMA Setup Utility, firmware $VER" \
-              --notes "Windows setup utility with FH-TDMA firmware $VER for every supported board. Download FH-TDMA-Setup.exe and run it. Firmware source: https://github.com/$FIRMWARE_REPO/tree/$commit"
+            gh release create "$tag" $files --target "$GITHUB_SHA" \
+              --title "FH-TDMA Setup Utility, firmware $VER" --notes "$notes"
           fi
