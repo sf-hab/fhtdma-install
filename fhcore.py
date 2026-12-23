@@ -20,6 +20,7 @@ import serial
 import serial.tools.list_ports
 
 BAUD = 115200
+WINDOWS = os.name == "nt"
 
 # ---------------------------------------------------------------------------
 # Boards. env = PlatformIO env in platformio.ini. bands = what the board's radio
@@ -160,6 +161,44 @@ def list_ports(all_ports=False):
     return sorted(out, key=key)
 
 
+def port_access_problem(device):
+    """Linux and macOS: why this user can't open the port, in words, or "" if it can.
+    New Linux users usually can't: serial ports belong to the dialout group (uucp on
+    some systems), and a new group membership only counts after logging in again."""
+    if WINDOWS or not os.path.exists(device) or os.access(device, os.R_OK | os.W_OK):
+        return ""
+    try:
+        import grp
+        import pwd
+        gid = os.stat(device).st_gid
+        group = grp.getgrgid(gid).gr_name
+        user = pwd.getpwuid(os.getuid()).pw_name
+        listed = user in grp.getgrgid(gid).gr_mem or pwd.getpwnam(user).pw_gid == gid
+    except (ImportError, KeyError, OSError):
+        return ("Your user may not open %s. On Linux add yourself to the dialout group: "
+                "sudo usermod -aG dialout $USER, then log out and back in." % device)
+    mode = os.stat(device).st_mode
+    if gid == 0 or mode & 0o060 != 0o060:   # no serial-port group to join
+        return ("Your user may not open %s (only root may). Add yourself to the dialout group "
+                "(sudo usermod -aG dialout $USER, then log out and back in); if it still fails, "
+                "this port needs a udev rule or sudo." % device)
+    if gid in os.getgroups():
+        return "Your user may not open %s (its permissions: %s)." % (device, oct(mode & 0o777))
+    if listed:
+        return ("You are in the %s group, but this login started before you were added: log out and "
+                "back in (on a Raspberry Pi, or if that isn't enough, restart) to use %s." % (group, device))
+    return ("Your user may not open %s: serial ports belong to the %s group. Run this once in a "
+            "terminal, then log out and back in:  sudo usermod -aG %s $USER" % (device, group, group))
+
+
+def busy_hint():
+    """What to close when a port is busy."""
+    if WINDOWS:
+        return "close PuTTY, and end any other FH-TDMA-Setup in Task Manager"
+    return ("close any terminal (screen, minicom, pio device monitor) and any other FH-TDMA-Setup; "
+            "on a Pi bridge stop the bridge first: sudo systemctl stop fhbridge")
+
+
 # ---------------------------------------------------------------------------
 # Bundled firmware. The release build puts firmware/ next to this file, with manifest.json:
 # {"version": "0.33.1", "commit": "...", "boards": {"heltec_v3": {"chip": "esp32s3",
@@ -293,7 +332,10 @@ def kill_child():
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=10)
         else:
-            p.kill()
+            # Own process group (start_new_session): the one-file build runs Python in a
+            # second process, and that one holds the port, so end the whole group.
+            import signal
+            os.killpg(p.pid, signal.SIGKILL)
     except Exception:
         try:
             p.kill()
@@ -309,6 +351,8 @@ def run_esptool(args, log, silent_s=45):
     kw = {}
     if os.name == "nt":
         kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    else:
+        kw["start_new_session"] = True
     p = subprocess.Popen(_esptool_command(args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          stdin=subprocess.DEVNULL, **kw)
     with _child_lock:
@@ -356,9 +400,12 @@ def run_esptool(args, log, silent_s=45):
         if "failed to connect" in out.lower():
             msg += (" Try again; if it keeps failing, hold the board's BOOT button while plugging it in "
                     "(that starts its bootloader), then try again.")
-        if "busy" in out.lower() or "denied" in out.lower():
-            msg += (" Another program has the port open: close PuTTY, and end any other FH-TDMA-Setup in "
-                    "Task Manager.")
+        port = args[args.index("--port") + 1] if "--port" in args else ""
+        perm = port_access_problem(port) if port else ""
+        if perm:
+            msg += " " + perm
+        elif "busy" in out.lower() or "denied" in out.lower():
+            msg += " Another program has the port open: %s." % busy_hint()
         raise RuntimeError(msg)
 
 
@@ -523,19 +570,28 @@ class Node:
                 s.port = self.port
                 s.baudrate = BAUD
                 s.timeout = 0.05
-                s.dtr = False
-                s.rts = False
+                if WINDOWS:
+                    # Windows sets the lines as it opens, so both stay off.
+                    s.dtr = False
+                    s.rts = False
+                # Linux and macOS raise both lines as the port opens; pyserial would then
+                # clear DTR before RTS, and that moment (RTS alone) resets an ESP32 board.
+                # Both on holds no reset, so they are left on.
                 s.open()
                 self.ser = s
                 return
             except (serial.SerialException, OSError) as e:
                 last = e
                 check_cancel()
+                if port_access_problem(self.port):
+                    t_end = 0   # waiting won't help
                 if time.time() > t_end:
                     msg = str(last)
+                    perm = port_access_problem(self.port)
+                    if perm:
+                        raise RuntimeError("Can't open %s. %s" % (self.port, perm))
                     if "denied" in msg.lower() or "busy" in msg.lower() or "PermissionError" in msg:
-                        msg += (" (another program has the port open: close PuTTY, and end any other "
-                                "FH-TDMA-Setup in Task Manager)")
+                        msg += " (another program has the port open: %s)" % busy_hint()
                     raise RuntimeError("Can't open %s: %s" % (self.port, msg))
                 time.sleep(0.3)
 
@@ -642,7 +698,13 @@ class Node:
 # Remember which call sign went on which board, to catch a call used twice.
 
 def registry_path():
-    base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    if WINDOWS:
+        base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    else:
+        old = os.path.join(os.path.expanduser("~"), "FH-TDMA-Setup", "nodes.json")
+        if os.path.exists(old):   # where versions before Linux support kept it
+            return old
+        base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
     return os.path.join(base, "FH-TDMA-Setup", "nodes.json")
 
 

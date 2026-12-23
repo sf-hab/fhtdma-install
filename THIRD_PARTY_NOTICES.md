@@ -1,6 +1,6 @@
 # Third-party software
 
-## In FH-TDMA-Setup.exe
+## In FH-TDMA-Setup.exe and the Linux downloads
 
 | Component | License | Source |
 |-----------|---------|--------|
@@ -12,6 +12,25 @@
 
 esptool's complete source for the version bundled is at
 https://github.com/espressif/esptool/tree/v4.8.1.
+
+## Also in the Linux downloads
+
+The Linux programs (FH-TDMA-Setup-linux-*.tar.gz) carry the same components, with Python 3.10
+and Tcl/Tk 8.6 from Ubuntu 22.04, plus these Ubuntu 22.04 shared libraries that Python and Tk
+use. Their source is in the Ubuntu 22.04 (jammy) archive: https://packages.ubuntu.com/jammy
+
+| Libraries | License |
+|-----------|---------|
+| libX11, libXau, libXdmcp, libXext, libXft, libXrender, libXss (X.Org) | MIT/X11 |
+| fontconfig, expat, libbsd, libmd, libffi | MIT-style / BSD-style |
+| FreeType | FreeType License (BSD-style), used under that license |
+| libpng | libpng License |
+| zlib | zlib License |
+| bzip2 | bzip2 License (BSD-style) |
+| xz (liblzma) | Public domain |
+| Brotli | MIT |
+| OpenSSL 3 (libcrypto) | Apache-2.0 |
+| BLT (Tk extension) | MIT-style |
 
 ## In the bundled node firmware
 

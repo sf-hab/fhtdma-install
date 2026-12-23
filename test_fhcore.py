@@ -161,6 +161,44 @@ class Usb(unittest.TestCase):
             self.assertEqual(p.chip_label(), "ESP32-S3 native USB")
 
 
+@unittest.skipIf(os.name == "nt", "Linux and macOS port permissions")
+class PortAccess(unittest.TestCase):
+    def check(self, access, groups, members, primary=1000):
+        from unittest import mock
+        import grp
+        import pwd
+        with tempfile.NamedTemporaryFile() as f:
+            gid = 20
+            st = os.stat_result((0o20660, 0, 0, 1, 0, gid, 0, 0, 0, 0))
+            g = grp.struct_group(("dialout", "x", gid, members))
+            me = pwd.getpwuid(os.getuid())
+            pw = pwd.struct_passwd((me.pw_name, "x", os.getuid(), primary, "", "/", "/bin/sh"))
+            with mock.patch("os.access", return_value=access), \
+                    mock.patch("os.stat", return_value=st), \
+                    mock.patch("os.getgroups", return_value=groups(gid)), \
+                    mock.patch("grp.getgrgid", return_value=g), \
+                    mock.patch("pwd.getpwuid", return_value=pw), \
+                    mock.patch("pwd.getpwnam", return_value=pw):
+                return core.port_access_problem(f.name), me.pw_name
+
+    def test_can_open(self):
+        self.assertEqual(self.check(True, lambda g: [], [])[0], "")
+
+    def test_not_in_group(self):
+        msg, _ = self.check(False, lambda g: [], [])
+        self.assertIn("sudo usermod -aG dialout $USER", msg)
+        self.assertIn("log out", msg)
+
+    def test_added_but_not_logged_in_again(self):
+        import pwd
+        msg, _ = self.check(False, lambda g: [], [pwd.getpwuid(os.getuid()).pw_name])
+        self.assertIn("log out and back in", msg)
+        self.assertNotIn("usermod", msg)
+
+    def test_missing_port_is_not_a_permission_problem(self):
+        self.assertEqual(core.port_access_problem("/dev/nonexistent-port"), "")
+
+
 class EsptoolChild(unittest.TestCase):
     def test_version_runs_in_child(self):
         lines = []

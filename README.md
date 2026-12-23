@@ -1,7 +1,7 @@
 # FH-TDMA Setup Utility
 
-A Windows program that flashes an FH-TDMA LoRa node and sets it up for a net in one
-window: pick the board, enter the net and node call signs, pick the band, and press
+A program for Windows and Linux (PCs and Raspberry Pi) that flashes an FH-TDMA LoRa node
+and sets it up for a net in one window: pick the board, enter the net and node call signs, pick the band, and press
 **Flash firmware**. No PlatformIO, Python or terminal program needed.
 
 ![FH-TDMA Setup Utility](docs/screenshot.png)
@@ -15,6 +15,31 @@ commit). A new release appears within about 6 hours of a new firmware version.
 
 Windows may say "Windows protected your PC" the first time, since the program isn't
 code-signed: **More info > Run anyway**.
+
+### Linux
+
+Each release also has `FH-TDMA-Setup-linux-x86_64.tar.gz` for ordinary PCs and
+`FH-TDMA-Setup-linux-arm64.tar.gz` for a Raspberry Pi with 64-bit Raspberry Pi OS (and other
+ARM64 Linux). They need a desktop and glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Raspberry
+Pi OS Bookworm or newer). `uname -m` says which you need: `x86_64` or `aarch64`.
+
+```
+tar xzf FH-TDMA-Setup-linux-*.tar.gz
+./FH-TDMA-Setup
+```
+
+One time only, let your user open USB serial ports (they belong to the `dialout` group, which
+a new Linux user isn't in), then log out and back in (on a Pi, reboot):
+
+```
+sudo usermod -aG dialout $USER
+```
+
+Until then the utility says so when you pick the port. On a Pi bridge, stop the bridge before
+using its board's port (`sudo systemctl stop fhbridge`, and `start` after). Boards are
+`/dev/ttyUSBn` (Heltec, LilyGO, T-Beam) or `/dev/ttyACMn` (XIAO). On 32-bit Raspberry Pi OS
+or an older Linux, run it from source (below). More in [docs/linux.txt](docs/linux.txt), which
+is also inside the download.
 
 ## Supported boards
 
@@ -33,7 +58,8 @@ node call sign must be your amateur call sign, and the node won't transmit witho
 
 ## Using it
 
-Close PuTTY and any other terminal on the board's port first.
+Close PuTTY (on Linux: screen, minicom, `pio device monitor`) and any other terminal on the
+board's port first.
 
 1. **Select hardware.** Plug the board in. The utility lists boards on USB and suggests
    the board type from the USB chip. Several boards share a USB chip (the CP2102 is on
@@ -45,7 +71,8 @@ Close PuTTY and any other terminal on the board's port first.
    Max TX power is optional; blank keeps the board's setting.
 3. **Configure node.** The node's own call sign, different on every node. **Suggest**
    gives the next free `NETCALL-n`. The utility remembers which call sign went on which
-   board (by the ESP32's MAC address, in `%APPDATA%\FH-TDMA-Setup\nodes.json`) and warns
+   board (by the ESP32's MAC address, in `%APPDATA%\FH-TDMA-Setup\nodes.json`, on Linux
+   `~/.config/FH-TDMA-Setup/nodes.json`) and warns
    before a call sign goes on a second board. GPS:
    - *Automatic detection*: the node watches its free pins for GPS data and the GPS pins
      are set to match (this also catches swapped TX and PPS wires). No GPS is fine: that
@@ -69,6 +96,15 @@ pip install -r requirements.txt
 python fhsetup.py
 ```
 
+On Debian, Ubuntu or Raspberry Pi OS (32-bit too):
+
+```
+sudo apt install python3-tk python3-venv git
+git clone https://github.com/sf-hab/fhtdma-install && cd fhtdma-install
+python3 -m venv --system-site-packages venv && venv/bin/pip install -r requirements.txt
+venv/bin/python fhsetup.py
+```
+
 Without a `firmware/` folder next to `fhsetup.py` it changes settings only. To build the
 firmware too (needs PlatformIO: `pip install platformio`):
 
@@ -89,5 +125,5 @@ firmware check, flashing through esptool, the node's terminal commands).
 The utility's source code is under the GNU General Public License, version 2 or (at your
 option) any later version: see [LICENSE](LICENSE). The bundled firmware is under the GNU
 GPL version 3 or later, with its source at https://github.com/sf-hab/fh-tdma-lora. The
-Windows program bundles other software under its own licenses: see
+Windows and Linux programs bundle other software under their own licenses: see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

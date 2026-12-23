@@ -1,0 +1,39 @@
+FH-TDMA Setup Utility for Linux
+===============================
+
+Flashes an FH-TDMA LoRa node and sets it up for a net. The firmware for every
+supported board is inside the program; nothing else to install.
+
+Which download:
+  FH-TDMA-Setup-linux-x86_64.tar.gz   ordinary Linux PCs and laptops
+  FH-TDMA-Setup-linux-arm64.tar.gz    Raspberry Pi 3/4/5 with 64-bit Raspberry Pi OS,
+                                      other ARM64 Linux
+It needs a desktop (it opens a window) and glibc 2.35 or newer: Ubuntu 22.04,
+Debian 12, Raspberry Pi OS Bookworm, Mint 21 or newer. On 32-bit Raspberry Pi OS
+or older systems, run it from source (see README.md on GitHub).
+Check which you have:  uname -m   (x86_64 or aarch64)   and   getconf LONG_BIT
+
+1. Unpack and start it:
+     tar xzf FH-TDMA-Setup-linux-*.tar.gz
+     ./FH-TDMA-Setup
+
+2. One time only, let your user open USB serial ports. They belong to the
+   dialout group, and a new Linux user isn't in it:
+     sudo usermod -aG dialout $USER
+   Then log out and back in (on a Raspberry Pi, reboot). Until then the
+   utility says it may not open the port. Check with:  groups   (dialout
+   must be listed)
+
+3. Close anything else using the board's port first: screen, minicom,
+   pio device monitor, and on a Pi bridge the bridge service:
+     sudo systemctl stop fhbridge      (sudo systemctl start fhbridge after)
+
+Boards show up as /dev/ttyUSB0, /dev/ttyUSB1 ... (Heltec, LilyGO, T-Beam) or
+/dev/ttyACM0 ... (XIAO ESP32-S3). If none appear, run  dmesg | tail  right after
+plugging the board in. A board with a CH340/CH9102 chip on Ubuntu may be grabbed
+by the brltty package (a Braille display driver): sudo apt remove brltty
+
+The utility remembers which call sign went on which board in
+~/.config/FH-TDMA-Setup/nodes.json.
+
+Source, help and other platforms: https://github.com/sf-hab/fhtdma-install
