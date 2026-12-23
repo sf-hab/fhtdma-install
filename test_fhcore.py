@@ -152,6 +152,41 @@ class RegistryTest(unittest.TestCase):
             self.assertNotIn("KD2ABC-1", core.Registry(r.path).nodes)
 
 
+class Usb(unittest.TestCase):
+    def test_native_ids(self):
+        for vp in ("303A:1001", "303A:0002", "303A:4001", "2886:0056"):
+            p = core.Port("COM60", "", vp)
+            self.assertTrue(p.candidates(), vp)
+            self.assertEqual(p.candidates()[0].env, "xiao_s3_wio")
+            self.assertEqual(p.chip_label(), "ESP32-S3 native USB")
+
+
+class EsptoolChild(unittest.TestCase):
+    def test_version_runs_in_child(self):
+        lines = []
+        core.run_esptool(["version"], lines.append)
+        self.assertTrue(any("4.8.1" in l for l in lines), lines)
+
+    def test_bad_port_reports(self):
+        with self.assertRaises(RuntimeError) as cm:
+            core.run_esptool(["--port", "/dev/nonexistent-port", "read_mac"], lambda l: None)
+        self.assertIn("nonexistent", str(cm.exception))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "pseudo-terminal needs Linux")
+    def test_stop_ends_it(self):
+        import threading
+        import time
+        from sim_node import SimNode
+        sim = SimNode()   # answers nothing esptool understands: esptool keeps trying to connect
+        core.CANCEL.clear()
+        threading.Timer(2.0, core.CANCEL.set).start()
+        t0 = time.time()
+        with self.assertRaises(core.Cancelled):
+            core.run_esptool(["--port", sim.path, "--connect-attempts", "0", "read_mac"], lambda l: None)
+        self.assertLess(time.time() - t0, 6)
+        core.CANCEL.clear()
+
+
 @unittest.skipUnless(sys.platform.startswith("linux"), "pseudo-terminal sim needs Linux")
 class NodeTalk(unittest.TestCase):
     def test_read_and_change(self):

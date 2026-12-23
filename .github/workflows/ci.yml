@@ -1,6 +1,5 @@
 # Tests, and a Windows build of the utility without firmware (to show it builds).
-# Release builds with firmware inside are made by the firmware repository's workflow,
-# which checks out this repository and publishes to its Releases.
+# Release builds with firmware inside: release.yml.
 name: CI
 
 on:
@@ -33,6 +32,12 @@ jobs:
         run: |
           pip install -r requirements.txt pyinstaller==6.11.1
           pyinstaller --noconfirm --onefile --windowed --name FH-TDMA-Setup --collect-data esptool --hidden-import esptool fhsetup.py
+      - name: Smoke test (the .exe runs esptool in a child process)
+        shell: bash
+        run: |
+          out=$(./dist/FH-TDMA-Setup.exe --esptool version | cat)
+          echo "$out"
+          echo "$out" | grep -q "4.8.1"
       - uses: actions/upload-artifact@v4
         with:
           name: FH-TDMA-Setup-no-firmware

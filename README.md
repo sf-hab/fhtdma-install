@@ -9,7 +9,9 @@ window: pick the board, enter the net and node call signs, pick the band, and pr
 ## Download
 
 **[Releases](../../releases)**: download `FH-TDMA-Setup.exe` from the newest release and run
-it. Each release carries the firmware for every supported board.
+it. Each release carries the firmware for every supported board, built from the
+[firmware source](https://github.com/sf-hab/fh-tdma-lora) (the release notes name the exact
+commit). A new release appears within about 6 hours of a new firmware version.
 
 Windows may say "Windows protected your PC" the first time, since the program isn't
 code-signed: **More info > Run anyway**.
@@ -67,7 +69,16 @@ pip install -r requirements.txt
 python fhsetup.py
 ```
 
-Without a `firmware/` folder next to `fhsetup.py` it changes settings only. Tests:
+Without a `firmware/` folder next to `fhsetup.py` it changes settings only. To build the
+firmware too (needs PlatformIO: `pip install platformio`):
+
+```
+git clone https://github.com/sf-hab/fh-tdma-lora
+python build_firmware.py --source fh-tdma-lora
+pyinstaller --onefile --windowed --name FH-TDMA-Setup --add-data "firmware;firmware" --collect-data esptool fhsetup.py
+```
+
+(On macOS or Linux, write `firmware:firmware` in `--add-data`.) Tests:
 `python test_fhcore.py` (the serial tests use `sim_node.py`, a pretend node, and need Linux).
 
 Files: `fhsetup.py` is the window, `fhcore.py` everything else (board list, USB ports,
@@ -76,5 +87,7 @@ firmware check, flashing through esptool, the node's terminal commands).
 ## License
 
 The utility's source code is under the GNU General Public License, version 2 or (at your
-option) any later version: see [LICENSE](LICENSE). The Windows program bundles other
-software under its own licenses: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+option) any later version: see [LICENSE](LICENSE). The bundled firmware is under the GNU
+GPL version 3 or later, with its source at https://github.com/sf-hab/fh-tdma-lora. The
+Windows program bundles other software under its own licenses: see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

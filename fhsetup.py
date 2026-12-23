@@ -6,7 +6,9 @@ Run from source:  py -m pip install pyserial esptool==4.8.1   then   py fhsetup.
 The Windows build (FH-TDMA-Setup.exe) bundles Python, esptool and the firmware.
 """
 
+import os
 import queue
+import sys
 import threading
 import time
 import tkinter as tk
@@ -70,6 +72,23 @@ class App:
 
         self.refresh_ports()
         self.root.after(100, self._pump)
+        root.protocol("WM_DELETE_WINDOW", self.quit)
+
+    def quit(self):
+        """Closing the window ends everything, esptool included, so no port stays held."""
+        core.CANCEL.set()
+        core.kill_child()
+        try:
+            self.root.destroy()
+        finally:
+            os._exit(0)
+
+    def stop(self):
+        if not self.busy:
+            return
+        core.CANCEL.set()
+        core.kill_child()
+        self.say("Stopping...")
 
     # ---- layout ---------------------------------------------------------
 
@@ -176,6 +195,8 @@ class App:
         f.columnconfigure(0, weight=1)
         self.go_btn = ttk.Button(row, text="Flash firmware", style="Big.TButton", command=self.program)
         self.go_btn.pack(side="left")
+        self.stop_btn = ttk.Button(row, text="Stop", command=self.stop, state="disabled")
+        self.stop_btn.pack(side="left", padx=(8, 0))
         self.prog = ttk.Progressbar(row, mode="determinate", maximum=100)
         self.prog.pack(side="left", fill="x", expand=True, padx=(12, 0))
         self.state_msg = ttk.Label(f, text="", wraplength=600, justify="left")
@@ -208,12 +229,16 @@ class App:
     def run_bg(self, fn, done=None):
         if self.busy:
             return
+        core.CANCEL.clear()
         self.set_busy(True)
 
         def body():
             err = None
             try:
                 fn()
+            except core.Cancelled as e:
+                err = e
+                self.log("Stopped.")
             except Exception as e:  # report every failure in the window
                 err = e
                 self.log("ERROR: %s" % e)
@@ -227,7 +252,17 @@ class App:
         st = "disabled" if b else "normal"
         for w in (self.go_btn, self.ident_btn):
             w.configure(state=st)
+        self.stop_btn.configure(state="normal" if b else "disabled")
         self.root.configure(cursor="watch" if b else "")
+
+    def take_port(self):
+        """Wait (Stop-able) for a background read of the board to let go of the port."""
+        t0 = time.time()
+        while not self.port_lock.acquire(timeout=0.2):
+            core.check_cancel()
+            if time.time() - t0 > 20:
+                raise RuntimeError("The port is still busy reading the board. Unplug it, plug it back in and "
+                                   "press Refresh.")
 
     def board(self):
         name = self.board_var.get()
@@ -281,8 +316,8 @@ class App:
     def read_node_quietly(self):
         """Ask a node already running FH-TDMA firmware for its settings (no reset)."""
         p = self.port()
-        if not p or self.busy:
-            return
+        if not p or self.busy or not p.candidates():
+            return  # only ports with a known board's USB ID: others (Bluetooth...) can hang on open
         dev = p.device
 
         def work():
@@ -357,10 +392,14 @@ class App:
         self.say("Reading the chip (the board restarts)...")
 
         def work():
-            with self.port_lock:
+            self.take_port()
+            try:
                 chip, text, mac = core.identify_chip(dev, self.log)
+            finally:
+                self.port_lock.release()
             self.ui(self.identified, chip, text, mac)
-        self.run_bg(work, done=lambda err: err and self.say("Could not read the chip: %s" % err, "Bad.TLabel"))
+        self.run_bg(work, done=lambda err: err and self.say(
+            "Stopped." if isinstance(err, core.Cancelled) else "Could not read the chip: %s" % err, "Bad.TLabel"))
 
     def identified(self, chip, text, mac):
         self.mac = mac
@@ -533,12 +572,17 @@ class App:
         self.prog["value"] = 0
         self.say("Working... (close PuTTY or any terminal on %s first)" % plan["port"])
         def work():
-            with self.port_lock:
+            self.take_port()
+            try:
                 self.do_program(plan)
+            finally:
+                self.port_lock.release()
         self.run_bg(work, done=self.program_done)
 
     def program_done(self, err):
-        if err:
+        if isinstance(err, core.Cancelled):
+            self.say("Stopped. The port is free again; press the button to start over.", "Bad.TLabel")
+        elif err:
             self.say("Not finished: %s" % err, "Bad.TLabel")
 
     def progress(self, pct):
@@ -637,6 +681,9 @@ class App:
 
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--esptool":   # child process that runs esptool
+        core.esptool_child(sys.argv[2:])
+        return
     root = tk.Tk()
     App(root)
     root.mainloop()
