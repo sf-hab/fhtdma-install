@@ -8,6 +8,10 @@ Builds each board in fhcore.BOARDS from the firmware source (default ./fh-tdma-l
 Writes firmware/<env>/*.bin and firmware/manifest.json with each image's
 flash offset and SHA-256. The offsets come from PlatformIO's own project metadata,
 so they match what `pio run -t upload` writes.
+
+With the environment variable FH_UPDATE_KEY set (the update signing key, PEM), also
+writes updates/FH-TDMA-<version>-<env>.fhu: each board's signed update file for
+Bluetooth updates from the phone page (tools/fhupdate.py in the firmware source).
 """
 
 import hashlib
@@ -20,6 +24,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "firmware")
+UPD = os.path.join(HERE, "updates")      # signed Bluetooth update files, not bundled in the utility
 ROOT = os.path.join(HERE, "fh-tdma-lora")   # firmware source; --source changes it
 
 sys.path.insert(0, HERE)
@@ -53,6 +58,14 @@ def main(envs):
         shutil.rmtree(OUT)
     os.makedirs(OUT)
     manifest = {"version": fw_version(), "commit": git_commit(), "boards": {}}
+    signer = os.path.join(ROOT, "tools", "fhupdate.py")
+    sign = bool(os.environ.get("FH_UPDATE_KEY", "").strip()) and os.path.isfile(signer)
+    if os.path.isdir(UPD):
+        shutil.rmtree(UPD)
+    if sign:
+        os.makedirs(UPD)
+    elif os.path.isfile(signer):
+        print("FH_UPDATE_KEY not set: no Bluetooth update files (.fhu)", flush=True)
     for env in envs:
         print("=== %s" % env, flush=True)
         subprocess.check_call([pio, "run", "-e", env], cwd=ROOT)
@@ -72,6 +85,10 @@ def main(envs):
                                     "sha256": sha256(path), "size": os.path.getsize(path)})
             print("  %-8s %s" % (off, name))
         manifest["boards"][env] = entry
+        if sign:
+            fhu = os.path.join(UPD, "FH-TDMA-%s-%s.fhu" % (manifest["version"], env))
+            subprocess.check_call([sys.executable, signer, "make", "--key", "-", "--env", env,
+                                   "--version", manifest["version"], app, fhu])
     with open(os.path.join(OUT, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=1)
     print("Firmware %s for %d boards in %s" % (manifest["version"], len(envs), OUT))
