@@ -40,13 +40,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REBUILD: ${{ inputs.rebuild }}
+          HAS_KEY: ${{ secrets.FH_UPDATE_KEY != '' }}
         run: |
           ver=$(sed -n 's/^#define[[:space:]]*FW_VERSION[[:space:]]*"\(.*\)".*/\1/p' fh-tdma-lora/include/config.h)
           echo "version=$ver" >> "$GITHUB_OUTPUT"
           assets=$(gh release view "setup-$ver" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>/dev/null || true)
           if [ "$REBUILD" = "true" ] || ! echo "$assets" | grep -qx "FH-TDMA-Setup.exe" ||
              ! echo "$assets" | grep -qx "FH-TDMA-Setup-linux-x86_64.tar.gz" ||
-             ! echo "$assets" | grep -qx "FH-TDMA-Setup-linux-arm64.tar.gz"; then
+             ! echo "$assets" | grep -qx "FH-TDMA-Setup-linux-arm64.tar.gz" ||
+             { [ "$HAS_KEY" = "true" ] && [ -f fh-tdma-lora/tools/fhupdate.py ] && ! echo "$assets" | grep -q '\.fhu$'; }; then
             echo "build=true" >> "$GITHUB_OUTPUT"; echo "Firmware $ver: building"
           else
             echo "build=false" >> "$GITHUB_OUTPUT"; echo "Firmware $ver: release exists with every download"
@@ -69,15 +71,25 @@ jobs:
         with:
           path: ~/.platformio
           key: pio-${{ hashFiles('fh-tdma-lora/platformio.ini') }}
-      - run: pip install platformio -r requirements.txt
-      - name: Build every board
+      - run: pip install platformio cryptography -r requirements.txt
+      - name: Build every board (and sign the Bluetooth update files, when the key is set)
+        env:
+          FH_UPDATE_KEY: ${{ secrets.FH_UPDATE_KEY }}
         run: python build_firmware.py --source fh-tdma-lora
+      - name: Check the update files
+        if: hashFiles('updates/*.fhu') != ''
+        run: for f in updates/*.fhu; do python fh-tdma-lora/tools/fhupdate.py info "$f" --pubkey fh-tdma-lora/include/update_key.h; done
       - name: Tests (board list checked against this firmware)
         run: FHTDMA_FIRMWARE_DIR=$PWD/fh-tdma-lora python test_fhcore.py
       - uses: actions/upload-artifact@v4
         with:
           name: firmware
           path: firmware
+      - uses: actions/upload-artifact@v4
+        with:
+          name: updates
+          path: updates
+          if-no-files-found: ignore
 
   windows:
     needs: [check, firmware]
@@ -177,11 +189,14 @@ jobs:
           commit=$(python3 -c "import json;print(json.load(open('firmware/manifest.json'))['commit'])")
           tag="setup-$VER"
           files="out/FH-TDMA-Setup.exe out/FH-TDMA-Setup-linux-x86_64.tar.gz out/FH-TDMA-Setup-linux-arm64.tar.gz"
+          for f in out/*.fhu; do if [ -e "$f" ]; then files="$files $f"; fi; done
           notes="Setup utility with FH-TDMA firmware $VER for every supported board.
 
           - Windows: download FH-TDMA-Setup.exe and run it.
           - Linux PC (x86-64): FH-TDMA-Setup-linux-x86_64.tar.gz
           - Raspberry Pi (64-bit Raspberry Pi OS) and other ARM64 Linux: FH-TDMA-Setup-linux-arm64.tar.gz
+
+          Bluetooth update from the phone page (boards on 0.36.0 or later): download the FH-TDMA-$VER-<board>.fhu file for your board type, then Tools > Firmware update.
 
           On Linux: tar xzf FH-TDMA-Setup-linux-*.tar.gz, then ./FH-TDMA-Setup. Your user needs the dialout group for USB serial ports: sudo usermod -aG dialout \$USER, then log out and back in.
 
