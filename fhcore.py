@@ -70,9 +70,19 @@ BOARDS = [
           (34, 12, 37), [CP210X, CH9102, CH340], "built-in GPS; 70 cm only"),
     Board("e22_400m_esp32", "Ebyte E22-400M22S on an ESP32 DevKitC", "esp32", "SX1262", ["70cm"],
           (16, 17, 4), [CP210X, CH340, CH9102], "70 cm only"),
+    Board("tbeam_supreme", "LilyGO T-Beam Supreme, 915 MHz", "esp32s3", "SX1262", ["915", "33cm"],
+          (9, 8, 6), [ESP_NATIVE], "built-in GPS; press RST after a manual bootloader upload"),
 ]
 
 BOARD_BY_ENV = {b.env: b for b in BOARDS}
+
+# Firmware builds the utility leaves out on purpose, and why. These boards have an
+# nRF52840, not an ESP32: they take firmware through their own USB bootloader, which
+# esptool can't drive, so they are flashed with PlatformIO instead.
+NOT_IN_UTILITY = {
+    "rak4631": "RAK WisBlock RAK4631 (nRF52840): flash with PlatformIO",
+    "rak3401_1w": "RAK 1 W kit, RAK3401 (nRF52840): flash with PlatformIO",
+}
 
 BAND_LABELS = {
     "915": "915 MHz (Part 15)",

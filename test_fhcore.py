@@ -22,14 +22,18 @@ class Boards(unittest.TestCase):
     def test_every_env_is_in_platformio_ini(self):
         with open(os.path.join(FW_DIR, "platformio.ini"), encoding="utf-8") as f:
             envs = set(re.findall(r"^\[env:(\w+)\]", f.read(), re.M))
-        self.assertEqual(envs, set(core.BOARD_BY_ENV))
+        self.assertEqual(envs, set(core.BOARD_BY_ENV) | set(core.NOT_IN_UTILITY))
+
+    def test_left_out_boards_are_not_in_the_list(self):
+        self.assertFalse(set(core.NOT_IN_UTILITY) & set(core.BOARD_BY_ENV))
 
     @unittest.skipUnless(HAVE_FW, "FHTDMA_FIRMWARE_DIR not set")
     def test_gps_defaults_match_config_h(self):
         with open(os.path.join(FW_DIR, "include", "config.h"), encoding="utf-8") as f:
             text = f.read()
         macro = {"heltec_v3": "BOARD_HELTEC_V3", "heltec_v2": "BOARD_HELTEC_V2", "tbeam": "BOARD_TBEAM",
-                 "xiao_s3_wio": "BOARD_XIAO_S3_WIO", "e22_400m_esp32": "BOARD_E22_ESP32"}
+                 "xiao_s3_wio": "BOARD_XIAO_S3_WIO", "e22_400m_esp32": "BOARD_E22_ESP32",
+                 "tbeam_supreme": "BOARD_TBEAM_SUPREME"}
         for env, m in macro.items():
             blk = text[text.index("defined(%s)" % m):]
             blk = blk[:blk.index("#elif", 10)] if "#elif" in blk[10:] else blk
