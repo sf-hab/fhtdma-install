@@ -52,6 +52,12 @@ is also inside the download.
 | LilyGO T-Beam (SX1276 or SX1262), 915 MHz | | 915 MHz, 33 cm |
 | LilyGO T-Beam (SX1276 or SX1262), 433 MHz | | 70 cm |
 | Ebyte E22-400M22S on an ESP32 DevKitC | SX1262 | 70 cm |
+| LilyGO T-Beam Supreme (ESP32-S3), 915 MHz | SX1262 | 915 MHz, 33 cm |
+
+Not in the utility: the RAK WisBlock boards (RAK4631, RAK 1 W kit). They have an nRF52840
+processor that takes firmware through its own USB bootloader, not esptool; flash them with
+PlatformIO as described in the
+[firmware's board notes](https://github.com/sf-hab/fh-tdma-lora/blob/main/docs/boards.md).
 
 915 MHz is unlicensed (FCC Part 15). 33 cm and 70 cm are amateur bands (Part 97): the
 node call sign must be your amateur call sign, and the node won't transmit without one.
