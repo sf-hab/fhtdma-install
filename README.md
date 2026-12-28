@@ -1,3 +1,21 @@
+<!-- project header: keep the same in fh-tdma-lora, fhtdma-install, fhtdma-pi and fhtdma-web -->
+<img src="docs/logo.svg" width="48" height="48" alt="FH-TDMA LoRa logo">
+
+**FH-TDMA LoRa**: frequency-hopping LoRa nets for texts, positions and voice.
+This repository is the setup utility.
+
+| I want to... | Go to |
+|---|---|
+| install a node | [Setup utility](https://github.com/sf-hab/fhtdma-install/releases/latest) (Windows, Linux) |
+| use my radio | [Phone terminal](https://sf-hab.github.io/fhtdma-web/) (browser, USB or Bluetooth) |
+| build or develop | [Firmware](https://github.com/sf-hab/fh-tdma-lora) and hardware documentation |
+| connect networks | [Raspberry Pi bridge](https://github.com/sf-hab/fhtdma-pi) |
+
+To send a first message you don't need to clone anything: flash two boards with the setup
+utility, then open the phone terminal.
+
+---
+
 # FH-TDMA Setup Utility
 
 A program for Windows and Linux (PCs and Raspberry Pi) that flashes an FH-TDMA LoRa node
@@ -125,6 +143,26 @@ pyinstaller --onefile --windowed --name FH-TDMA-Setup --add-data "firmware;firmw
 
 Files: `fhsetup.py` is the window, `fhcore.py` everything else (board list, USB ports,
 firmware check, flashing through esptool, the node's terminal commands).
+
+## Status
+
+Working, before 1.0. A new release is built by GitHub Actions within about 6 hours of a new
+firmware version and named after it (`setup-<firmware version>`): see
+[Releases](../../releases). The newest release is the supported one.
+
+## Known limitations
+
+- Windows and Linux downloads only. On macOS, run it from source (above).
+- The Windows program isn't code-signed, so Windows warns the first time.
+- The RAK WisBlock (nRF52840) boards can't be flashed by it: use PlatformIO.
+- Several boards share a USB chip, so check the board type it suggests (**Identify** helps).
+- The Linux downloads need glibc 2.35 or newer; on older systems or 32-bit Raspberry Pi OS,
+  run from source.
+
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) (report security problems
+privately, not as an issue).
 
 ## License
 
