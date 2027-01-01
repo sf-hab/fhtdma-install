@@ -65,12 +65,19 @@ is also inside the download.
 |-------|-------|-------|
 | Heltec WiFi LoRa 32 V3 / V3.2 | SX1262 | 915 MHz, 33 cm |
 | Seeed XIAO ESP32-S3 + Wio-SX1262 | SX1262 | 915 MHz, 33 cm |
+| Seeed XIAO ESP32-S3 + Wio-SX1262, with voice | SX1262 | 915 MHz, 33 cm |
 | Heltec WiFi LoRa 32 V2 | SX1276 | 915 MHz, 33 cm |
 | LilyGO T3 LoRa32 V2.1_1.6 | SX1276 | 915 MHz, 33 cm |
-| LilyGO T-Beam (SX1276 or SX1262), 915 MHz | | 915 MHz, 33 cm |
-| LilyGO T-Beam (SX1276 or SX1262), 433 MHz | | 70 cm |
+| LilyGO T-Beam, 915 MHz | SX1276 or SX1262 | 915 MHz, 33 cm |
+| LilyGO T-Beam, 433 MHz | SX1276 or SX1262 | 70 cm |
 | Ebyte E22-400M22S on an ESP32 DevKitC | SX1262 | 70 cm |
 | LilyGO T-Beam Supreme (ESP32-S3), 915 MHz | SX1262 | 915 MHz, 33 cm |
+
+The XIAO is listed twice. Pick **with voice** only if you added the voice parts: an INMP441
+microphone, a MAX98357A amplifier and a push-to-talk button (wiring in the
+[firmware's wiring notes](https://github.com/sf-hab/fh-tdma-lora/blob/main/docs/wiring.md)).
+That build has no OLED display. The plain XIAO entry is for text and position only. The
+Heltec V3 needs no choice: its one build works with or without the same voice parts.
 
 Not in the utility: the RAK WisBlock boards (RAK4631, RAK 1 W kit). They have an nRF52840
 processor that takes firmware through its own USB bootloader, not esptool; flash them with
