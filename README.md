@@ -86,6 +86,9 @@ PlatformIO as described in the
 
 915 MHz is unlicensed (FCC Part 15). 33 cm and 70 cm are amateur bands (Part 97): the
 node call sign must be your amateur call sign, and the node won't transmit without one.
+Power limits, station ID, band edges, emissions, equipment rules and who may use each band
+are on the firmware's
+[rules page](https://github.com/sf-hab/fh-tdma-lora/blob/main/docs/regulatory.md).
 
 ## Using it
 
