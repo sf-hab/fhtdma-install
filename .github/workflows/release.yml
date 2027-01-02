@@ -1,17 +1,26 @@
 # Builds the setup utility with the firmware for every board inside it, for Windows
 # (FH-TDMA-Setup.exe) and Linux (x86-64 PCs and 64-bit Raspberry Pi), and publishes them
-# as a release setup-<firmware version>, whenever the firmware repository
-# (sf-hab/fh-tdma-lora, public) has a version this repository has no complete release for yet.
-# Runs every 6 hours, or now from Actions > Release > Run workflow.
+# as a release setup-<firmware version>.
+#
+# It never runs by itself: a firmware version reaching main of sf-hab/fh-tdma-lora publishes
+# nothing. A version is released only when the maintainer marks it ready by running this
+# workflow: Actions > Release > Run workflow, type the version (e.g. 0.38.13), Run workflow.
+# The run stops before building if the firmware at that point doesn't carry that version.
 name: Release
 
 on:
-  schedule:
-    - cron: "17 */6 * * *"
   workflow_dispatch:
     inputs:
+      version:
+        description: "Firmware version you have marked ready (FW_VERSION, e.g. 0.38.13)"
+        type: string
+        required: true
+      firmware_ref:
+        description: "Firmware branch, tag or commit to build (default: main)"
+        type: string
+        default: main
       rebuild:
-        description: "Rebuild and replace the .exe even if this version's release exists"
+        description: "Rebuild and replace the downloads even if this version's release exists"
         type: boolean
         default: false
       publish:
@@ -31,19 +40,29 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       build: ${{ steps.v.outputs.build }}
+      commit: ${{ steps.v.outputs.commit }}
     steps:
       - uses: actions/checkout@v4
         with:
           repository: ${{ env.FIRMWARE_REPO }}
+          ref: ${{ inputs.firmware_ref }}
           path: fh-tdma-lora
       - id: v
         env:
           GH_TOKEN: ${{ github.token }}
           REBUILD: ${{ inputs.rebuild }}
+          WANT: ${{ inputs.version }}
+          REF: ${{ inputs.firmware_ref }}
           HAS_KEY: ${{ secrets.FH_UPDATE_KEY != '' }}
         run: |
           ver=$(sed -n 's/^#define[[:space:]]*FW_VERSION[[:space:]]*"\(.*\)".*/\1/p' fh-tdma-lora/include/config.h)
+          want=$(echo "$WANT" | tr -d '[:space:]'); want=${want#v}; want=${want#setup-}
+          if [ -z "$ver" ] || [ "$ver" != "$want" ]; then
+            echo "::error::You asked for $want, but the firmware at '$REF' is version ${ver:-unknown}. Nothing was built or published."
+            exit 1
+          fi
           echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git -C fh-tdma-lora rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           assets=$(gh release view "setup-$ver" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>/dev/null || true)
           if [ "$REBUILD" = "true" ] || ! echo "$assets" | grep -qx "FH-TDMA-Setup.exe" ||
              ! echo "$assets" | grep -qx "FH-TDMA-Setup-linux-x86_64.tar.gz" ||
@@ -63,6 +82,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ${{ env.FIRMWARE_REPO }}
+          ref: ${{ needs.check.outputs.commit }}
           path: fh-tdma-lora
       - uses: actions/setup-python@v5
         with:
@@ -168,7 +188,7 @@ jobs:
 
   publish:
     needs: [check, firmware, windows, linux]
-    if: github.event_name == 'schedule' || inputs.publish
+    if: inputs.publish
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
