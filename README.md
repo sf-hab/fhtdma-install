@@ -29,7 +29,8 @@ and sets it up for a net in one window: pick the board, enter the net and node c
 **[Releases](../../releases)**: download `FH-TDMA-Setup.exe` from the newest release and run
 it. Each release carries the firmware for every supported board, built from the
 [firmware source](https://github.com/sf-hab/fh-tdma-lora) (the release notes name the exact
-commit). A new release appears within about 6 hours of a new firmware version.
+commit). A release is made only for a firmware version the maintainer has marked ready
+after testing, so the newest firmware on `main` may not have a release yet.
 
 Windows may say "Windows protected your PC" the first time, since the program isn't
 code-signed: **More info > Run anyway**.
@@ -153,9 +154,25 @@ firmware check, flashing through esptool, the node's terminal commands).
 
 ## Status
 
-Working, before 1.0. A new release is built by GitHub Actions within about 6 hours of a new
-firmware version and named after it (`setup-<firmware version>`): see
-[Releases](../../releases). The newest release is the supported one.
+Working, before 1.0. Releases are built by GitHub Actions and named after the firmware they
+carry (`setup-<firmware version>`): see [Releases](../../releases). The newest release is the
+supported one.
+
+### Making a release (maintainer)
+
+A new firmware version on `main` of the firmware repository publishes nothing by itself. To
+release a version you have tested and marked ready, on the GitHub website:
+
+1. Open **Actions > Release** in this repository and press **Run workflow** (top right of the
+   run list).
+2. In **Firmware version you have marked ready**, type the version, e.g. `0.38.13`. Leave the
+   branch as `main` and the firmware branch, tag or commit as `main`, or give the commit you
+   tested if `main` has moved on since.
+3. Press the green **Run workflow**. It builds every board, tests, and publishes
+   `setup-<version>` about 10 to 15 minutes later. If the firmware there isn't that version, it stops
+   before building and publishes nothing.
+
+To build and test without publishing, untick **Publish the release**.
 
 ## Known limitations
 
